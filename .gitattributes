@@ -1,0 +1,2 @@
+# Preserve original patch and source bytes on every platform.
+* -text
