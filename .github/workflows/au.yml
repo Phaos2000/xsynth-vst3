@@ -24,7 +24,7 @@ jobs:
           git -C external/vst3sdk checkout "$(tr -d '\r\n' < SDK_REVISION.txt)"
           git -C external/vst3sdk submodule update --init --recursive
           git clone https://github.com/apple/AudioUnitSDK.git external/AudioUnitSDK
-          git -C external/AudioUnitSDK checkout bd98b31feff57a15989fcfab4cd86dc63382b1ac
+          git -C external/AudioUnitSDK checkout 922446d46881a6cde84dcaf0a94d7aad319b7213
       - name: Configure
         run: |
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
