@@ -47,7 +47,7 @@ int main(){
   long long total=0;int count=0;
   for(auto c:cases){
    Harness h(comp,c.rate,c.block);
-   auto saved=h.snapshot();require(h.run()==0,"startup not silent");
+   auto saved=h.snapshot();std::vector<float> defaults;for(int id=0;id<32;id++)defaults.push_back(h.get(id));require(h.run()==0,"startup not silent");
    h.midi(0x90,60,127,c.block/2);require(h.run()>1e-6,"note on silent");
    auto* a=static_cast<float*>(h.buffers.mBuffers[0].mData);
    for(int i=0;i<c.block/2;i++)require(a[i]==0,"note before event offset");
@@ -59,11 +59,15 @@ int main(){
    h.midi(0xB0,123,0);h.run();h.silence();
    h.midi(0x90,60,127);require(h.run()>1e-6,"retrigger after all notes off");h.midi(0xB0,120,0);require(h.run()==0,"all sounds off");
    h.midi(0x90,64,127);require(h.run()>1e-6,"retrigger after panic");
-   for(int i=0;i<64;i++){h.param(21,double(i%17)/16);h.run();}
-   auto original=h.get(21);h.param(21,.3);h.run();require(h.get(21)!=original,"parameter failed to change");
-   h.restore(saved);h.run();float restored=h.get(21);
-   Harness fresh(comp,c.rate,c.block);fresh.restore(saved);fresh.run();require(std::abs(fresh.get(21)-restored)<1e-4,"fresh parameter restore differs");
-   CFRelease(saved);h.midi(0xB0,120,0);h.run();fresh.midi(0xB0,120,0);fresh.run();
+   for(int pass=0;pass<12;pass++){for(int id=0;id<32;id++)h.param(id,double(pass%3)/2);h.run();}
+   auto altered=h.get(21);h.param(21,.3);h.run();require(h.get(21)!=altered,"parameter failed to change");
+   h.restore(saved);h.run();
+   Harness fresh(comp,c.rate,c.block);fresh.restore(saved);fresh.run();
+   for(int id=0;id<32;id++){require(std::abs(h.get(id)-defaults[id])<1e-4,"restored parameter differs from default");require(std::abs(fresh.get(id)-defaults[id])<1e-4,"fresh restored parameter differs");}
+   CFRelease(saved);h.midi(0xB0,120,0);require(h.run()==0,"old instance panic");fresh.midi(0xB0,120,0);require(fresh.run()==0,"fresh instance panic");
+   h.midi(0x90,60,127);fresh.midi(0x90,60,127);
+   for(int i=0;i<8;i++){h.run();fresh.run();auto* a=static_cast<float*>(h.buffers.mBuffers[0].mData);auto* b=static_cast<float*>(fresh.buffers.mBuffers[0].mData);for(int j=0;j<c.block;j++)require(a[j]==b[j],"fresh restored audio differs");}
+   h.midi(0xB0,120,0);h.run();fresh.midi(0xB0,120,0);fresh.run();
    total+=h.calls+fresh.calls;count++;std::cout<<"AU_LIFECYCLE_CASE,"<<c.rate<<','<<c.block<<",PASS\n";
   }
   std::cout<<"AU_LIFECYCLE_PASS cases="<<count<<" callbacks="<<total<<"\n";
