@@ -1,0 +1,71 @@
+name: Published Windows editor stress
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/released-editor-stress.yml']
+permissions:
+  contents: read
+jobs:
+  editor:
+    name: ${{ matrix.id }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {id: windows-x64, arch: x64, asset: xsynth-windows-x64.zip}
+          - {id: windows-x86, arch: Win32, asset: xsynth-windows-x86.zip}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact release packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item release,results -ItemType Directory | Out-Null
+          gh release download $env:TAG --pattern '${{ matrix.asset }}' --pattern SHA256SUMS.txt --dir release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $line = Get-Content release/SHA256SUMS.txt | Where-Object { $_ -match '  ${{ matrix.asset }}$' }
+          $expected = ($line -split '\s+')[0]
+          $actual = (Get-FileHash 'release/${{ matrix.asset }}' -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'Archive checksum mismatch' }
+          Expand-Archive 'release/${{ matrix.asset }}' release/extracted
+      - name: Fetch pinned SDK
+        shell: bash
+        run: |
+          git clone https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk
+          git -C external/vst3sdk checkout "$(tr -d '\r\n' < SDK_REVISION.txt)"
+          git -C external/vst3sdk submodule update --init --recursive
+          cp tests/ReleasedEditorStress.cpp tests/PluginTests.cpp
+      - name: Exercise release DLL editor through host interfaces
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:_CL_ = '/MP1'
+          cmake -S . -B build -G 'Visual Studio 18 2026' -A ${{ matrix.arch }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 2 --target xsynth_plugin_tests -- /p:CL_MPCount=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Get-ChildItem release/extracted -Filter Xsynth.vst3 -Recurse -File | Select-Object -First 1
+          $exe = Get-ChildItem build -Filter xsynth_plugin_tests.exe -Recurse -File | Select-Object -First 1
+          if (!$bin -or !$exe) { throw 'Released plugin or host test missing' }
+          $bytes = [IO.File]::ReadAllBytes($bin.FullName)
+          $pe = [BitConverter]::ToInt32($bytes,0x3c)
+          $machine = [BitConverter]::ToUInt16($bytes,$pe+4)
+          $expected = if ('${{ matrix.arch }}' -eq 'Win32') { 0x014c } else { 0x8664 }
+          if ($machine -ne $expected) { throw 'Incorrect PE machine architecture' }
+          & $exe.FullName $bin.FullName 2>&1 | Tee-Object -FilePath results/editor.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Select-String -Path results/editor.txt -Pattern 'GUI_STRESS_PASS attach_close=64')) { throw 'Missing full editor stress completion' }
+          Get-Content results/editor.txt | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editor-stress-${{ matrix.id }}
+          path: results/
+          if-no-files-found: warn
