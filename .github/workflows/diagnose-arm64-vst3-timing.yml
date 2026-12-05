@@ -1,0 +1,85 @@
+name: Diagnose Apple Silicon VST3 callback overruns
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/diagnose-arm64-vst3-timing.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 29335ec6f232fa1336fb3479998591be246f60e2
+      - name: Verify exact release binary
+        run: |
+          set -euo pipefail
+          mkdir -p release results
+          gh release download "$TAG" --pattern xsynth-macos-silicon.zip --pattern SHA256SUMS.txt --dir release
+          (cd release && grep -F '  xsynth-macos-silicon.zip' SHA256SUMS.txt | shasum -a 256 -c -)
+          ditto -x -k release/xsynth-macos-silicon.zip release/extracted
+      - name: Instrument host callback timing only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('tests/VstCpuBenchmark.cpp')
+          s=p.read_text()
+          s=s.replace('#include <string>', '#include <string>\n#include <time.h>')
+          old='auto start=Clock::now();auto result=processor->process(data);auto stop=Clock::now();'
+          assert s.count(old)==1
+          new=r'''timespec cb0{},cb1{};
+              require(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&cb0)==0,"thread clock start");
+              auto start=Clock::now();auto result=processor->process(data);auto stop=Clock::now();
+              require(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&cb1)==0,"thread clock end");
+              double wall=std::chrono::duration<double,std::micro>(stop-start).count();
+              double thread=1e6*double(cb1.tv_sec-cb0.tv_sec)+1e-3*double(cb1.tv_nsec-cb0.tv_nsec);
+              double deadline=1e6*c.block/c.rate;
+              if(b>=0 && wall>deadline) std::cerr<<"OVERRUN,"<<c.rate<<','<<c.block<<','<<modes[mode]<<','<<b<<','<<deadline<<','<<wall<<','<<thread<<'\n';'''
+          p.write_text(s.replace(old,new))
+          PY
+          git diff -- tests/VstCpuBenchmark.cpp
+      - name: Build diagnostic host against pinned SDK
+        run: |
+          git clone https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk
+          git -C external/vst3sdk checkout "$(tr -d '\r\n' < SDK_REVISION.txt)"
+          git -C external/vst3sdk submodule update --init --recursive
+          cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSMTG_BUILD_UNIVERSAL_BINARY=OFF
+          cmake --build build --config Release --parallel 2 --target xsynth_vst_cpu
+      - name: Compare callback wall time against thread CPU time
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$(find release/extracted -type d -name Xsynth.vst3 -print -quit)"
+          exe="$(find build -type f -name xsynth_vst_cpu -print -quit)"
+          test -n "$bundle" && test -n "$exe"
+          lipo "$bundle/Contents/MacOS/Xsynth" -verify_arch arm64
+          for trial in {1..20}; do
+            "$exe" "$bundle" > "results/trial-$trial.csv" 2> "results/overruns-$trial.csv"
+            cat "results/overruns-$trial.csv"
+          done
+          python3 - <<'PY' | tee results/summary.txt
+          import csv, glob
+          trials=glob.glob('results/trial-*.csv')
+          assert len(trials)==20
+          cases=[r for p in trials for r in csv.DictReader(open(p))]
+          assert len(cases)==240
+          misses=sum(int(r['deadline_misses']) for r in cases)
+          detail=[r for p in glob.glob('results/overruns-*.csv') for r in csv.reader(open(p)) if r and r[0]=='OVERRUN']
+          assert len(detail)==misses
+          print('DIAG_TOTAL callbacks=',sum(int(r['callbacks']) for r in cases),'wall_misses=',misses,'thread_cpu_misses=',sum(float(r[7])>float(r[5]) for r in detail))
+          if detail:
+              print('DIAG_MAX_THREAD_PCT_OF_DEADLINE',max(100*float(r[7])/float(r[5]) for r in detail))
+          PY
+          cat results/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-vst3-thread-cpu-diagnostic
+          path: results/
+          if-no-files-found: error
