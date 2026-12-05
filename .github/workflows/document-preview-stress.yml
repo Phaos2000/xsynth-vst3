@@ -1,0 +1,33 @@
+name: Document preview stress test results
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/document-preview-stress.yml']
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - name: Record release-binary follow-up measurements
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isPrerelease,body | jq -e '.isPrerelease' >/dev/null
+          gh release view "$TAG" --json body --jq .body > notes.md
+          if ! grep -q 'Release-binary stress follow-up' notes.md; then
+            cat >> notes.md <<'EOF'
+
+          **Release-binary stress follow-up (Dec 5, 2026):** The published Intel and Apple Silicon AU packages were checksum-verified, installed, passed Apple auval again, and each completed five benchmark repetitions (229,905 measured callbacks apiece) with zero deadline misses. The earlier Intel AU overruns did not reproduce. Published Linux x86 and x64 VST3 archives also recorded zero misses in five repetitions each.
+
+          Apple Silicon VST3 completed five repetitions with 12 wall-clock deadline misses, all during automation. A separate instrumented host test measured a further 919,620 callbacks: seven wall-clock misses, of which two also exceeded the measured thread-CPU budget. The other five showed very little thread CPU consumption, consistent with runner interruptions. Apple Silicon VST3 realtime timing remains a preview limitation; these measurements do not establish a deterministic DSP defect or guarantee real-world performance.
+
+          Stress evidence: https://github.com/Phaos2000/xsynth-vst3/actions/runs/47487789059 and https://github.com/Phaos2000/xsynth-vst3/actions/runs/47488079398
+          EOF
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,body
