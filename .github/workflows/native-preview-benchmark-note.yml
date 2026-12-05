@@ -1,0 +1,29 @@
+name: Record native preview benchmark caveat
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/native-preview-benchmark-note.yml']
+permissions:
+  contents: write
+jobs:
+  release-note:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - name: Append verified benchmark limitations
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isPrerelease,body | jq -e '.isPrerelease' >/dev/null
+          gh release view "$TAG" --json body --jq .body > notes.md
+          if ! grep -q 'five callback deadline misses' notes.md; then
+            cat >> notes.md <<'EOF'
+
+          **CPU benchmark follow-up:** Seven of the eight targets recorded zero callback deadline misses in the single-threaded CI benchmark. Intel macOS AUv2 recorded five callback deadline misses and requires further realtime testing. These runner measurements are not guarantees of performance on a user's DAW or hardware.
+          EOF
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,body
