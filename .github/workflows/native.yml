@@ -55,7 +55,12 @@ jobs:
         run: |
           prefix=()
           if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); fi
-          "${prefix[@]}" cmake --build build --config Release --parallel 2
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export _CL_=/MP1
+            cmake --build build --config Release --parallel 2 -- /p:CL_MPCount=1
+          else
+            "${prefix[@]}" cmake --build build --config Release --parallel 2 --target Xsynth xsynth_tests xsynth_legacy_tests
+          fi
           "${prefix[@]}" ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Verify and stage Linux plugin
         if: runner.os == 'Linux'
@@ -92,6 +97,14 @@ jobs:
         run: |
           $bundle = Get-ChildItem build/VST3 -Filter Xsynth.vst3 -Recurse -Directory | Select-Object -First 1
           if (!$bundle) { throw 'VST3 bundle missing' }
+          $bin = Get-ChildItem $bundle.FullName -Filter Xsynth.vst3 -Recurse -File | Select-Object -First 1
+          if (!$bin) { throw 'VST3 binary missing' }
+          $bytes = [IO.File]::ReadAllBytes($bin.FullName)
+          $pe = [BitConverter]::ToInt32($bytes,0x3c)
+          $machine = [BitConverter]::ToUInt16($bytes,$pe+4)
+          $expected = if ('${{ matrix.arch }}' -eq 'Win32') { 0x014c } else { 0x8664 }
+          if ($machine -ne $expected) { throw ('Unexpected PE machine: 0x{0:X4}' -f $machine) }
+          Write-Host ('Verified PE machine: 0x{0:X4}' -f $machine)
           New-Item stage -ItemType Directory | Out-Null
           Copy-Item $bundle.FullName stage -Recurse
           Copy-Item COPYING,AUTHOR,CREDITS.md,VST3-SDK-LICENSE.txt stage
