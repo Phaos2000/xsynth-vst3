@@ -50,6 +50,20 @@ jobs:
           dest="$HOME/Library/Audio/Plug-Ins/Components/Xsynth.component"
           rm -rf "$dest"
           ditto stage/Xsynth.component "$dest"
+          codesign --verify --deep --strict --verbose=2 "$dest"
+          plutil -lint "$dest/Contents/Info.plist"
+          plutil -p "$dest/Contents/Info.plist"
+          # The SDK temporarily installs an unsigned build. Invalidate its cached entry.
+          touch "$HOME/Library/Audio/Plug-Ins/Components"
+          rm -f "$HOME/Library/Caches/AudioUnitCache/com.apple.audiounits.cache"
+          rm -f "$HOME/Library/Caches/AudioUnitCache/com.apple.audiounits.sandboxed.cache"
+          killall -9 AudioComponentRegistrar || true
+          for attempt in {1..12}; do
+            auval -a > au-components.txt 2>&1 || true
+            if grep -E 'aumu[[:space:]]+Xsyn[[:space:]]+Phos' au-components.txt; then break; fi
+            sleep 5
+          done
+          cat au-components.txt
           auval -v aumu Xsyn Phos
           cp COPYING AUTHOR CREDITS.md VST3-SDK-LICENSE.txt stage/
           ditto -c -k --keepParent stage xsynth-au-${{ matrix.arch }}.zip
