@@ -43,7 +43,7 @@ jobs:
         run: |
           flags=()
           if [[ "${{ matrix.arch }}" == "i686" ]]; then
-            flags=(-DCMAKE_CXX_FLAGS=-m32 -DCMAKE_C_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32 -DCMAKE_SHARED_LINKER_FLAGS=-m32 -DCMAKE_MODULE_LINKER_FLAGS=-m32)
+            flags=("-DCMAKE_CXX_FLAGS=-m32 -malign-double -msse2 -mfpmath=sse" "-DCMAKE_C_FLAGS=-m32 -malign-double -msse2 -mfpmath=sse" -DCMAKE_EXE_LINKER_FLAGS=-m32 -DCMAKE_SHARED_LINKER_FLAGS=-m32 -DCMAKE_MODULE_LINKER_FLAGS=-m32)
           fi
           if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); else prefix=(); fi
           "${prefix[@]}" cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
@@ -59,6 +59,7 @@ jobs:
           if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); fi
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             export _CL_=/MP1
+            export MSYS2_ARG_CONV_EXCL="*"
             cmake --build build --config Release --parallel 2 -- /p:CL_MPCount=1
           else
             "${prefix[@]}" cmake --build build --config Release --parallel 2 --target Xsynth xsynth_tests xsynth_legacy_tests
@@ -88,7 +89,7 @@ jobs:
         run: |
           bundle="$(find build/VST3 -type d -name Xsynth.vst3 -print -quit)"
           test -n "$bundle"
-          lipo -verify_arch ${{ matrix.arch }} "$bundle/Contents/MacOS/Xsynth"
+          lipo "$bundle/Contents/MacOS/Xsynth" -verify_arch ${{ matrix.arch }}
           mkdir -p stage
           ditto "$bundle" stage/Xsynth.vst3
           cp COPYING AUTHOR CREDITS.md VST3-SDK-LICENSE.txt stage/

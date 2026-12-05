@@ -4,6 +4,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(SMTG_USE_STATIC_CRT ON CACHE BOOL "Static runtime" FORCE)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Use non-contracted arithmetic to preserve legacy rounding across architectures.
+if(APPLE)
+ add_compile_options(-ffp-contract=off)
+endif()
 if(MSVC)
  add_compile_options(/EHsc $<$<CONFIG:Release>:/O2>)
 endif()
@@ -52,6 +56,9 @@ if(XSYNTH_PLUGIN)
   smtg_target_add_auv2(XsynthAU BUNDLE_NAME Xsynth BUNDLE_IDENTIFIER org.phaos.xsynth.au
    INFO_PLIST_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/port/AudioUnitInfo.plist"
    VST3_PLUGIN_TARGET Xsynth)
+  # AudioUnitSDK 1.4 headers require concepts and std::span in Objective-C++.
+  target_compile_features(XsynthAU PRIVATE cxx_std_20)
+  set_target_properties(XsynthAU PROPERTIES CXX_STANDARD 20 XCODE_ATTRIBUTE_CLANG_CXX_LANGUAGE_STANDARD "c++20")
  endif()
 
  if(WIN32)

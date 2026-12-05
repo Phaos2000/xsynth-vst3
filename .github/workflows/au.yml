@@ -44,8 +44,8 @@ jobs:
           ditto "$au" stage/Xsynth.component
           rm -f stage/Xsynth.component/Contents/Resources/plugin.vst3
           ditto "$vst" stage/Xsynth.component/Contents/Resources/plugin.vst3
-          lipo -verify_arch ${{ matrix.arch }} stage/Xsynth.component/Contents/MacOS/Xsynth
-          lipo -verify_arch ${{ matrix.arch }} stage/Xsynth.component/Contents/Resources/plugin.vst3/Contents/MacOS/Xsynth
+          lipo stage/Xsynth.component/Contents/MacOS/Xsynth -verify_arch ${{ matrix.arch }}
+          lipo stage/Xsynth.component/Contents/Resources/plugin.vst3/Contents/MacOS/Xsynth -verify_arch ${{ matrix.arch }}
           codesign --force --deep --sign - stage/Xsynth.component
           dest="$HOME/Library/Audio/Plug-Ins/Components/Xsynth.component"
           rm -rf "$dest"
