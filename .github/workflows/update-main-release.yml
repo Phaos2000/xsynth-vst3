@@ -1,0 +1,90 @@
+name: Add tested native builds to main release
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/update-main-release.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      STABLE: v1.0.2.1
+      PREVIEW: v1.0.2.1-native-preview.1
+    steps:
+      - name: Copy verified native assets without replacing anything
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$STABLE" --json isPrerelease,assets,body > stable-before.json
+          gh release view "$PREVIEW" --json isPrerelease,assets > preview.json
+          jq -e '.isPrerelease == false' stable-before.json >/dev/null
+          jq -e '.isPrerelease == true and (.assets|length)==10' preview.json >/dev/null
+          mkdir native
+          gh release download "$PREVIEW" --dir native
+          (cd native && sha256sum -c SHA256SUMS.txt)
+          mv native/SHA256SUMS.txt native/NATIVE-SHA256SUMS.txt
+          test "$(find native -maxdepth 1 -type f | wc -l)" -eq 10
+          for file in native/*; do
+            name="$(basename "$file")"
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            source_name="$name"
+            if [[ "$name" == NATIVE-SHA256SUMS.txt ]]; then source_name=SHA256SUMS.txt; fi
+            source_digest="$(jq -r --arg n "$source_name" '.assets[]|select(.name==$n)|.digest' preview.json)"
+            test "$digest" = "$source_digest"
+            existing="$(gh release view "$STABLE" --json assets --jq ".assets[]|select(.name==\"$name\")|.digest")"
+            if [[ -z "$existing" ]]; then
+              gh release upload "$STABLE" "$file"
+            else
+              test "$existing" = "$digest" || { echo "Refusing to overwrite $name"; exit 1; }
+            fi
+          done
+      - name: Document native build packages and preserve original release status
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -r .body stable-before.json > notes.md
+          if ! grep -q 'Native cross-platform build packages' notes.md; then
+            cat >> notes.md <<'EOF'
+
+          ## Native cross-platform build packages (December 5, 2026)
+
+          The eight native packages from the separately validated Native Build Preview 1 are also available directly below, without replacing the original Windows x64 release or its matching source ZIP.
+
+          | Platform | Format | Asset |
+          | --- | --- | --- |
+          | Windows x64 | VST3 | xsynth-windows-x64.zip |
+          | Windows x86 | VST3 | xsynth-windows-x86.zip |
+          | Linux x64 | VST3 | xsynth-linux-x64.tar.gz |
+          | Linux x86 | VST3 | xsynth-linux-x86.tar.gz |
+          | macOS Intel | VST3 | xsynth-macos-intel.zip |
+          | macOS Apple Silicon | VST3 | xsynth-macos-silicon.zip |
+          | macOS Intel | AU | xsynth-au-x86_64.zip |
+          | macOS Apple Silicon | AU | xsynth-au-arm64.zip |
+
+          The newer native packages are checksum-identical to the preview assets. Use NATIVE-SHA256SUMS.txt for the native packages and benchmark ZIP; the original SHA256SUMS.txt continues to verify the original release archives. The native source is the exact tagged commit at https://github.com/Phaos2000/xsynth-vst3/tree/v1.0.2.1-native-preview.1 (SDK and AU SDK revisions are pinned in the source/workflows).
+
+          All eight builds passed native format validation, 104 musical correctness cases and extensive released-binary CPU and state tests. Both Windows editors passed 64 repeated attach/close cycles, DPI and host gesture tests without GDI/USER resource growth. Full validation details: https://github.com/Phaos2000/xsynth-vst3/releases/tag/v1.0.2.1-native-preview.1.
+
+          **Native preview limitations:** Linux and macOS use host-provided parameter controls; the custom GUI remains Windows-only. macOS AU packages are ad-hoc signed, not notarized. Intermittent macOS VST3 timing overruns remain an unresolved preview caveat. Individual DAW compatibility and listening acceptance remain to be verified.
+          EOF
+            gh release edit "$STABLE" --notes-file notes.md
+          fi
+          gh release view "$STABLE" --json url,isPrerelease,body,assets > stable-after.json
+          jq -e '.isPrerelease == false and (.body|contains("Native cross-platform build packages"))' stable-after.json >/dev/null
+          python3 - <<'PY'
+          import json, hashlib, pathlib
+          before=json.load(open('stable-before.json'))
+          after=json.load(open('stable-after.json'))
+          assets={a['name']:a for a in after['assets']}
+          for a in before['assets']:
+              assert assets[a['name']]['digest']==a['digest'],a['name']
+          for p in pathlib.Path('native').iterdir():
+              assert assets[p.name]['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest(),p.name
+          print('VERIFIED original assets retained and all ten native files published')
+          print(after['url'], 'asset count:', len(assets))
+          for a in after['assets']: print(a['name'], a['size'], a['digest'])
+          PY
