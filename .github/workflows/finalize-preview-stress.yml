@@ -1,0 +1,32 @@
+name: Finalize native preview stress report
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/finalize-preview-stress.yml']
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - name: Update preview notes with complete retest
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isPrerelease,body | jq -e '.isPrerelease' >/dev/null
+          gh release view "$TAG" --json body --jq .body > notes.md
+          if ! grep -q 'Complete eight-package retest' notes.md; then
+            cat >> notes.md <<'EOF'
+
+          **Complete eight-package retest:** All eight exact published archives passed checksum, native architecture and repeated audio-integrity checks; both Audio Units passed auval again. Five repetitions per package measured 229,905 callbacks each, or 1,839,240 total. Windows x86/x64, Linux x86/x64 and both macOS AU packages had zero deadline misses. Intel macOS VST3 had one wall-time overrun; Apple Silicon VST3 had twelve. The separate Apple Silicon VST3 diagnostic measured seven further wall-time overruns in 919,620 calls. A standalone control measured zero wall-time overruns in 919,620 near-empty callbacks and 919,620 direct DSP callbacks; one inconsistent thread-clock reading (2.92 ms CPU during a 0.459 microsecond wall interval) demonstrates that individual runner thread-clock measurements can be unreliable. The VST3 timing findings therefore remain unresolved preview caveats, not a confirmed DSP defect.
+
+          Additional evidence: https://github.com/Phaos2000/xsynth-vst3/actions/runs/47488004385 (Windows/Linux; initial Intel test-harness error), https://github.com/Phaos2000/xsynth-vst3/actions/runs/47488768617 (successful corrected Intel VST3 retest), https://github.com/Phaos2000/xsynth-vst3/actions/runs/47488433138 (standalone timing controls).
+          EOF
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,body,assets --jq '{url,isPrerelease,assetCount:(.assets|length),completedReport:(.body|contains("Complete eight-package retest"))}'
