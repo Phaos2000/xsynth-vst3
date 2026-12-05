@@ -1,0 +1,32 @@
+name: Record published editor stress evidence
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/document-editor-stress.yml']
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - name: Record verified Windows GUI findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isPrerelease,body | jq -e '.isPrerelease' >/dev/null
+          gh release view "$TAG" --json body --jq .body > notes.md
+          if ! grep -q 'Published Windows editor stress' notes.md; then
+            cat >> notes.md <<'EOF'
+
+          **Published Windows editor stress:** Both exact checksum-verified Windows x86 and x64 DLLs passed the extended native host/editor regression. Per architecture: 64 attach/close cycles, 256 host resize callbacks, 320 balanced parameter gestures, host-driven rendered-pixel changes, fine-wheel adjustment, double-click defaults, capture-loss and close-during-drag cleanup, DPI scaling, controller recall and persisted logical editor size. GDI objects remained 12 and USER objects 6 from the warm-up baseline to the final cycle on each architecture. Total: 128 editor lifecycles, 512 host resize callbacks and 640 balanced edit gestures. This is headless native host coverage, not a replacement for manual testing in individual DAWs. Linux and macOS still use host-provided controls.
+
+          Evidence: https://github.com/Phaos2000/xsynth-vst3/actions/runs/47490783948.
+          EOF
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,body,assets --jq '{url,isPrerelease,assetCount:(.assets|length),editorStress:(.body|contains("Published Windows editor stress"))}'
