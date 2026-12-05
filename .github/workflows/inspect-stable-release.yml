@@ -1,0 +1,19 @@
+name: Inspect release asset inventory
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/inspect-stable-release.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Inspect stable and preview release entries
+        run: |
+          gh release list --limit 10 --json tagName,name,isLatest,isPrerelease
+          gh release view --json tagName,name,isPrerelease,url,assets,body
+          gh release view v1.0.2.1-native-preview.1 --json tagName,name,isPrerelease,url,assets
