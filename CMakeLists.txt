@@ -53,9 +53,13 @@ if(XSYNTH_PLUGIN)
   if(NOT COMMAND smtg_target_add_auv2)
    message(FATAL_ERROR "AudioUnit SDK not configured")
   endif()
+  # The packaged component is ad-hoc signed after embedding its VST3.
+  # Suppress the SDK's developer-certificate post-build step for this target.
+  set(SMTG_DISABLE_CODE_SIGNING ON)
   smtg_target_add_auv2(XsynthAU BUNDLE_NAME Xsynth BUNDLE_IDENTIFIER org.phaos.xsynth.au
    INFO_PLIST_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/port/AudioUnitInfo.plist"
    VST3_PLUGIN_TARGET Xsynth)
+  set_target_properties(XsynthAU PROPERTIES XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
  endif()
 
  if(WIN32)

@@ -8,7 +8,7 @@
   <key>CFBundlePackageType</key><string>BNDL</string>
   <key>CFBundleShortVersionString</key><string>1.0.2</string>
   <key>CFBundleVersion</key><string>1.0.2.1</string>
-  <key>AudioUnit Version</key><string>1.0.2</string>
+  <key>AudioUnit Version</key><string>0x00010002</string>
   <key>AudioComponents</key><array><dict>
     <key>name</key><string>Phaos: Xsynth</string>
     <key>description</key><string>Xsynth monophonic synthesizer</string>
