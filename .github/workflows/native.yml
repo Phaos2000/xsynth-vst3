@@ -1,6 +1,8 @@
 name: Native build validation
 on:
   workflow_dispatch:
+  push:
+    branches: [native-ci]
 permissions:
   contents: read
 jobs:
