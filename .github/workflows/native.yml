@@ -1,8 +1,6 @@
 name: Native build validation
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -45,16 +43,20 @@ jobs:
           if [[ "${{ matrix.arch }}" == "i686" ]]; then
             flags=(-DCMAKE_CXX_FLAGS=-m32 -DCMAKE_C_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32 -DCMAKE_SHARED_LINKER_FLAGS=-m32 -DCMAKE_MODULE_LINKER_FLAGS=-m32)
           fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
+          if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); else prefix=(); fi
+          "${prefix[@]}" cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
       - name: Configure macOS
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-      - name: Build
-        run: cmake --build build --config Release --parallel 2
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSMTG_BUILD_UNIVERSAL_BINARY=OFF
+      - name: Build and test
+        shell: bash
+        run: |
+          prefix=()
+          if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); fi
+          "${prefix[@]}" cmake --build build --config Release --parallel 2
+          "${prefix[@]}" ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Verify and stage Linux plugin
         if: runner.os == 'Linux'
         shell: bash
@@ -65,10 +67,7 @@ jobs:
           file "$binary"
           if [[ "${{ matrix.arch }}" == "i686" ]]; then
             file "$binary" | grep 'ELF 32-bit'
-            mkdir -p "$bundle/Contents/i386-linux"
-            if [[ "$(dirname "$binary")" != "$bundle/Contents/i386-linux" ]]; then
-              mv "$binary" "$bundle/Contents/i386-linux/"
-            fi
+            test "$(basename "$(dirname "$binary")")" = i686-linux
           else
             file "$binary" | grep 'ELF 64-bit'
           fi

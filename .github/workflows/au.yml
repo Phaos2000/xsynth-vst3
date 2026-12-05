@@ -1,0 +1,59 @@
+name: Native AU validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  au:
+    name: au-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15-intel, arch: x86_64}
+          - {runner: macos-15, arch: arm64}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned SDKs
+        run: |
+          git clone https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk
+          git -C external/vst3sdk checkout "$(tr -d '\r\n' < SDK_REVISION.txt)"
+          git -C external/vst3sdk submodule update --init --recursive
+          git clone https://github.com/apple/AudioUnitSDK.git external/AudioUnitSDK
+          git -C external/AudioUnitSDK checkout bd98b31feff57a15989fcfab4cd86dc63382b1ac
+      - name: Configure
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSMTG_BUILD_UNIVERSAL_BINARY=OFF -DXSYNTH_AU=ON -DSMTG_AUDIOUNIT_SDK_PATH="$PWD/external/AudioUnitSDK"
+      - name: Build and test
+        run: |
+          cmake --build build --config Release --parallel 2 --target XsynthAU xsynth_tests xsynth_legacy_tests
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Package self-contained AU and validate
+        shell: bash
+        run: |
+          set -eux
+          au="$(find build/VST3 -type d -name Xsynth.component -print -quit)"
+          vst="$(find build/VST3 -type d -name Xsynth.vst3 -print -quit)"
+          test -n "$au" && test -n "$vst"
+          mkdir -p stage
+          ditto "$au" stage/Xsynth.component
+          rm -f stage/Xsynth.component/Contents/Resources/plugin.vst3
+          ditto "$vst" stage/Xsynth.component/Contents/Resources/plugin.vst3
+          lipo -verify_arch ${{ matrix.arch }} stage/Xsynth.component/Contents/MacOS/Xsynth
+          lipo -verify_arch ${{ matrix.arch }} stage/Xsynth.component/Contents/Resources/plugin.vst3/Contents/MacOS/Xsynth
+          codesign --force --deep --sign - stage/Xsynth.component
+          dest="$HOME/Library/Audio/Plug-Ins/Components/Xsynth.component"
+          rm -rf "$dest"
+          ditto stage/Xsynth.component "$dest"
+          auval -v aumu Xsyn Phos
+          cp COPYING AUTHOR CREDITS.md VST3-SDK-LICENSE.txt stage/
+          ditto -c -k --keepParent stage xsynth-au-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xsynth-au-${{ matrix.arch }}
+          path: xsynth-au-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 14
