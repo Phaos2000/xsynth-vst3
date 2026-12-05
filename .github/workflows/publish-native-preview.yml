@@ -1,0 +1,74 @@
+name: Publish tested native preview
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/publish-native-preview.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      EXPECTED_SHA: 29335ec6f232fa1336fb3479998591be246f60e2
+      VST_RUN: '47486586116'
+      AU_RUN: '47486586131'
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - name: Verify completed runs and download exact packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in "$VST_RUN" "$AU_RUN"; do
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "native-ci" and .conclusion == "success"' >/dev/null
+          done
+          mkdir -p assets benchmarks
+          for platform in windows-x86 windows-x64 linux-x86 linux-x64 macos-intel macos-silicon; do
+            gh run download "$VST_RUN" -n "xsynth-$platform" -D assets
+            gh run download "$VST_RUN" -n "cpu-$platform" -D "benchmarks/$platform"
+          done
+          for arch in x86_64 arm64; do
+            gh run download "$AU_RUN" -n "xsynth-au-$arch" -D assets
+            gh run download "$AU_RUN" -n "cpu-au-$arch" -D "benchmarks/au-$arch"
+          done
+          for file in xsynth-windows-x86.zip xsynth-windows-x64.zip xsynth-linux-x86.tar.gz xsynth-linux-x64.tar.gz xsynth-macos-intel.zip xsynth-macos-silicon.zip xsynth-au-x86_64.zip xsynth-au-arm64.zip; do
+            test -s "assets/$file"
+            case "$file" in
+              *.zip) unzip -tq "assets/$file" ;;
+              *.tar.gz) tar -tzf "assets/$file" >/dev/null ;;
+            esac
+          done
+          test "$(find assets -maxdepth 1 -type f | wc -l)" -eq 8
+          test "$(find benchmarks -name cpu.csv -type f | wc -l)" -eq 8
+          (cd benchmarks && zip -qr ../assets/xsynth-cpu-benchmarks.zip .)
+          (cd assets && sha256sum *.zip *.tar.gz > SHA256SUMS.txt)
+      - name: Publish separate pre-release without replacing the stable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Refusing to overwrite existing release $TAG"
+            exit 1
+          fi
+          cat > notes.md <<'EOF'
+          Native preview of the original Xsynth 1.0.2.1 port (1999 synthesizer by Steve J. Brookes), not Xsynth 2000.
+
+          Eight native packages are included:
+          - Windows x86 and x64 VST3
+          - Linux x86 and x64 VST3
+          - macOS Intel and Apple Silicon VST3
+          - macOS Intel and Apple Silicon AUv2
+
+          All eight CI jobs passed their automated build, engine tests and format-specific validation. The benchmark archive contains per-target realtime processing and audio-integrity measurements. Source commit: 29335ec6f232fa1336fb3479998591be246f60e2.
+
+          **Preview limitations:** the custom editor is Windows-only; Linux/macOS require host-provided parameter controls. macOS AU packages are ad-hoc signed, not notarized. Compatibility with individual DAWs and manual listening have not been exhaustively verified. The existing stable Windows release remains unchanged.
+
+          Validation: https://github.com/Phaos2000/xsynth-vst3/actions/runs/47486586116 and https://github.com/Phaos2000/xsynth-vst3/actions/runs/47486586131
+
+          License and attribution files accompany the packages. SHA256SUMS.txt provides download integrity checks.
+          EOF
+          gh release create "$TAG" assets/* --target "$EXPECTED_SHA" --prerelease --title "Xsynth 1.0.2.1 — Native Build Preview 1" --notes-file notes.md
+          gh release view "$TAG" --json url,isPrerelease,assets
