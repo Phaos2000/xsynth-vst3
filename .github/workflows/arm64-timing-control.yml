@@ -1,0 +1,73 @@
+name: Apple Silicon timing control experiment
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/arm64-timing-control.yml']
+permissions:
+  contents: read
+jobs:
+  timing-control:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 29335ec6f232fa1336fb3479998591be246f60e2
+      - name: Build standalone null and DSP timing control
+        run: |
+          cat > timing-control.cpp <<'CPP'
+          #include "port/Core.h"
+          #include <chrono>
+          #include <iostream>
+          #include <time.h>
+          #include <vector>
+          #include <cmath>
+          #include <algorithm>
+          using Clock=std::chrono::steady_clock;
+          volatile float sink=0;
+          __attribute__((noinline)) void nullCallback(float* l,float* r,int n){for(int i=0;i<n;i++) l[i]=r[i]=0;}
+          __attribute__((noinline)) void coreCallback(xs::Engine& e,float* l,float* r,int n){for(int i=0;i<n;i++) l[i]=r[i]=e.next();}
+          struct Case{double rate;int block;};
+          int main(){
+            constexpr Case cases[]={{44100,64},{48000,128},{48000,512},{96000,256}};
+            for(int useCore=0;useCore<2;useCore++){
+              long long calls=0,misses=0,cpuMisses=0;double maxCpu=0;
+              for(int trial=0;trial<20;trial++)for(auto c:cases)for(int mode=0;mode<3;mode++){
+                xs::Engine e;e.reset(c.rate);
+                std::vector<float> l(c.block),r(c.block);
+                int warm=int(c.rate*.25/c.block),count=int(c.rate*10/c.block);
+                for(int b=-warm;b<count;b++){
+                  if(mode&&b==-warm)e.note(60,true);
+                  if(mode==2)e.set(21,.3+.65*(.5+.5*std::sin(b*.03)));
+                  timespec a{},z{};if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&a))return 1;
+                  auto start=Clock::now();
+                  if(useCore)coreCallback(e,l.data(),r.data(),c.block);else nullCallback(l.data(),r.data(),c.block);
+                  auto stop=Clock::now();if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&z))return 1;
+                  for(int i=0;i<c.block;i++)if(!std::isfinite(l[i])||!std::isfinite(r[i]))return 2;
+                  sink=l[b<0?0:b%c.block];
+                  if(b<0)continue;
+                  calls++;
+                  double deadline=1e6*c.block/c.rate,wall=std::chrono::duration<double,std::micro>(stop-start).count(),cpu=1e6*double(z.tv_sec-a.tv_sec)+1e-3*double(z.tv_nsec-a.tv_nsec);
+                  maxCpu=std::max(maxCpu,100*cpu/deadline);
+                  if(wall>deadline||cpu>deadline){
+                    misses+=wall>deadline;cpuMisses+=cpu>deadline;
+                    std::cout<<"CONTROL_OVERRUN,"<<(useCore?"core":"null")<<','<<trial<<','<<c.rate<<','<<c.block<<','<<mode<<','<<deadline<<','<<wall<<','<<cpu<<'\n';
+                  }
+                }
+              }
+              std::cout<<"CONTROL_TOTAL "<<(useCore?"core":"null")<<" callbacks="<<calls<<" wall_misses="<<misses<<" cpu_misses="<<cpuMisses<<" max_thread_pct="<<maxCpu<<'\n';
+            }
+          }
+          CPP
+          clang++ -std=c++17 -O2 -arch arm64 timing-control.cpp -o timing-control
+      - name: Run separate timing controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir results
+          ./timing-control | tee results/timing-control.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-timing-control
+          path: results/
