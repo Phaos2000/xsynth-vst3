@@ -65,8 +65,15 @@ jobs:
           done
           cat au-components.txt
           auval -v aumu Xsyn Phos
+          clang++ -std=c++17 -O2 -arch ${{ matrix.arch }} tests/AuCpuBenchmark.cpp -framework AudioToolbox -o au-cpu
+          ./au-cpu | tee cpu.csv
           cp COPYING AUTHOR CREDITS.md VST3-SDK-LICENSE.txt stage/
           ditto -c -k --keepParent stage xsynth-au-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-au-${{ matrix.arch }}
+          path: cpu.csv
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: xsynth-au-${{ matrix.arch }}

@@ -66,8 +66,32 @@ jobs:
         run: |
           prefix=()
           if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); fi
-          "${prefix[@]}" cmake --build build --config Release --parallel 2 --target Xsynth xsynth_tests xsynth_legacy_tests
+          "${prefix[@]}" cmake --build build --config Release --parallel 2 --target Xsynth xsynth_tests xsynth_legacy_tests xsynth_vst_cpu
           "${prefix[@]}" ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: CPU benchmark Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem build/VST3 -Filter Xsynth.vst3 -Recurse -Directory | Select-Object -First 1
+          $exe = Get-ChildItem build -Filter xsynth_vst_cpu.exe -Recurse -File | Select-Object -First 1
+          if (!$bundle -or !$exe) { throw 'benchmark binary or bundle missing' }
+          & $exe.FullName $bundle.FullName | Tee-Object -FilePath cpu.csv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: CPU benchmark Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bundle="$(find build/VST3 -type d -name Xsynth.vst3 -print -quit)"
+          exe="$(find build -type f -name xsynth_vst_cpu -print -quit)"
+          test -n "$bundle" && test -n "$exe"
+          prefix=()
+          if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); fi
+          "${prefix[@]}" "$exe" "$bundle" | tee cpu.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-${{ matrix.id }}
+          path: cpu.csv
+          if-no-files-found: error
       - name: Verify and stage Linux plugin
         if: runner.os == 'Linux'
         shell: bash
