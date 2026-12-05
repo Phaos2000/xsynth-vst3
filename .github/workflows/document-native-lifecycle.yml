@@ -1,0 +1,32 @@
+name: Publish native preview lifecycle evidence
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/document-native-lifecycle.yml']
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - name: Append verified musical correctness evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isPrerelease,body | jq -e '.isPrerelease' >/dev/null
+          gh release view "$TAG" --json body --jq .body > notes.md
+          if ! grep -q 'Musical correctness regression' notes.md; then
+            cat >> notes.md <<'EOF'
+
+          **Musical correctness regression:** All eight checksum-verified released binaries passed the additional native-host lifecycle suite: 96 VST3 cases (16 per target), 8 AU cases (4 per architecture), 104 total. The tests exercised sample-offset note-on timing, rapid overlapping notes, releases and retriggering, MIDI All Notes Off and All Sounds Off, finite bounded audio, all 32 synthesis parameters at multiple values, restoration of original parameter state and exact sample-for-sample audio equivalence between restored and fresh instances. The VST3 test additionally verified mono and stereo buses, 32-bit and 64-bit processing, correct silence flags and rejection of malformed state. Both AU packages passed the extended state oracle. Across the final suite, 31,408 render callbacks were checked. The prior macOS VST3 timing caveat remains; this is a correctness test, not a new timing benchmark or exhaustive real-DAW validation.
+
+          Evidence: https://github.com/Phaos2000/xsynth-vst3/actions/runs/47489811899 (Linux x64), https://github.com/Phaos2000/xsynth-vst3/actions/runs/47489900302 (other five VST3 targets), https://github.com/Phaos2000/xsynth-vst3/actions/runs/47490286398 (both extended AU tests).
+          EOF
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,body,assets --jq '{url,isPrerelease,assetCount:(.assets|length),lifecycleReport:(.body|contains("Musical correctness regression"))}'
