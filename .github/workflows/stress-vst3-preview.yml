@@ -1,0 +1,134 @@
+name: Retest remaining published VST3 packages
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/stress-vst3-preview.yml']
+permissions:
+  contents: read
+jobs:
+  stress:
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - {id: linux-x64, runner: ubuntu-22.04, arch: x86_64, asset: xsynth-linux-x64.tar.gz}
+          - {id: linux-x86, runner: ubuntu-22.04, arch: i686, asset: xsynth-linux-x86.tar.gz}
+          - {id: windows-x64, runner: windows-2025-vs2026, arch: x64, asset: xsynth-windows-x64.zip}
+          - {id: windows-x86, runner: windows-2025-vs2026, arch: Win32, asset: xsynth-windows-x86.zip}
+          - {id: macos-intel, runner: macos-15-intel, arch: x86_64, asset: xsynth-macos-intel.zip}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 29335ec6f232fa1336fb3479998591be246f60e2
+      - name: Fetch exact published archive and verify SHA256
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release results
+          gh release download "$TAG" --pattern '${{ matrix.asset }}' --pattern SHA256SUMS.txt --dir release
+          python - <<'PY'
+          import hashlib, pathlib
+          asset='${{ matrix.asset }}'
+          expected=dict((line.split()[1],line.split()[0]) for line in pathlib.Path('release/SHA256SUMS.txt').read_text().splitlines())
+          assert hashlib.sha256(pathlib.Path('release',asset).read_bytes()).hexdigest()==expected[asset]
+          print(asset, 'SHA256 verified')
+          PY
+      - name: Fetch SDK
+        shell: bash
+        run: |
+          git clone https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk
+          git -C external/vst3sdk checkout "$(tr -d '\r\n' < SDK_REVISION.txt)"
+          git -C external/vst3sdk submodule update --init --recursive
+      - name: Linux prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-multilib g++-multilib
+      - name: Unix release-binary trials
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release/extracted
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tar -xzf 'release/${{ matrix.asset }}' -C release/extracted
+            flags=()
+            if [[ '${{ matrix.arch }}' == i686 ]]; then
+              prefix=(linux32)
+              flags=("-DCMAKE_CXX_FLAGS=-m32 -malign-double -msse2 -mfpmath=sse" "-DCMAKE_C_FLAGS=-m32 -malign-double -msse2 -mfpmath=sse" -DCMAKE_EXE_LINKER_FLAGS=-m32 -DCMAKE_SHARED_LINKER_FLAGS=-m32 -DCMAKE_MODULE_LINKER_FLAGS=-m32)
+            fi
+            "${prefix[@]}" cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
+          else
+            ditto -x -k 'release/${{ matrix.asset }}' release/extracted
+            cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSMTG_BUILD_UNIVERSAL_BINARY=OFF
+          fi
+          "${prefix[@]}" cmake --build build --config Release --parallel 2 --target xsynth_vst_cpu
+          bundle="$(find release/extracted -type d -name Xsynth.vst3 -print -quit)"
+          exe="$(find build -type f -name xsynth_vst_cpu -print -quit)"
+          test -n "$bundle" && test -n "$exe"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            binary="$(find "$bundle" -type f -name '*.so' -print -quit)"
+            if [[ '${{ matrix.arch }}' == i686 ]]; then file "$binary" | grep 'ELF 32-bit'; else file "$binary" | grep 'ELF 64-bit'; fi
+          else
+            lipo "$bundle/Contents/MacOS/Xsynth" -verify_arch ${{ matrix.arch }}
+          fi
+          for trial in {1..5}; do
+            "${prefix[@]}" "$exe" "$bundle" | tee "results/trial-$trial.csv"
+          done
+      - name: Windows release-binary trials
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive 'release/${{ matrix.asset }}' release/extracted
+          $env:_CL_ = '/MP1'
+          cmake -S . -B build -G 'Visual Studio 18 2026' -A ${{ matrix.arch }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 2 --target xsynth_vst_cpu -- /p:CL_MPCount=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = Get-ChildItem release/extracted -Filter Xsynth.vst3 -Recurse -Directory | Select-Object -First 1
+          $exe = Get-ChildItem build -Filter xsynth_vst_cpu.exe -Recurse -File | Select-Object -First 1
+          if (!$bundle -or !$exe) { throw 'Release bundle or test host missing' }
+          $bin = Get-ChildItem $bundle.FullName -Filter Xsynth.vst3 -Recurse -File | Select-Object -First 1
+          $bytes = [IO.File]::ReadAllBytes($bin.FullName)
+          $pe = [BitConverter]::ToInt32($bytes,0x3c)
+          $machine = [BitConverter]::ToUInt16($bytes,$pe+4)
+          $expected = if ('${{ matrix.arch }}' -eq 'Win32') { 0x014c } else { 0x8664 }
+          if ($machine -ne $expected) { throw 'Incorrect PE architecture' }
+          for ($trial = 1; $trial -le 5; $trial++) {
+            & $exe.FullName $bundle.FullName | Tee-Object -FilePath "results/trial-$trial.csv"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Summarize five benchmark repetitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY' | tee results/summary.txt
+          import csv, glob
+          paths=sorted(glob.glob('results/trial-*.csv'))
+          assert len(paths)==5
+          all_rows=[]
+          for path in paths:
+              rows=list(csv.DictReader(open(path,encoding='utf-8-sig')))
+              assert len(rows)==12
+              all_rows.extend(rows)
+              print(path, 'callbacks=',sum(int(r['callbacks']) for r in rows), 'misses=',sum(int(r['deadline_misses']) for r in rows), 'max_callback_pct=',max(float(r['callback_max_pct']) for r in rows))
+          print('TOTAL cases=',len(all_rows),'callbacks=',sum(int(r['callbacks']) for r in all_rows),'deadline_misses=',sum(int(r['deadline_misses']) for r in all_rows))
+          for r in all_rows:
+              if int(r['deadline_misses']):
+                  print('MISS',r['format'],r['rate'],r['block'],r['mode'],r['deadline_misses'],r['callback_max_pct'])
+          PY
+          cat results/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-stress-${{ matrix.id }}
+          path: results/
+          if-no-files-found: error
