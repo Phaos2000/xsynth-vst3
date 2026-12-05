@@ -1,6 +1,8 @@
 // GPL-2.0-or-later. Original Xsynth (C) 1999 S. J. Brookes.
 #include "Core.h"
+#ifdef _WIN32
 #include "Editor.h"
+#endif
 #include "Version.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ustring.h"
@@ -151,6 +153,7 @@ public:
   }
 };
 class Controller;
+#ifdef _WIN32
 class View : public CPluginView, public IPlugViewContentScaleSupport {
   Controller *controller;
   xs::Editor editor;
@@ -213,10 +216,13 @@ public:
   DEFINE_INTERFACES DEF_INTERFACE(IPlugViewContentScaleSupport) END_DEFINE_INTERFACES(CPluginView)
       REFCOUNT_METHODS(CPluginView)
 };
+#endif
 class Controller : public EditControllerEx1, public IMidiMapping {
 public:
   double editorWidth = 500; // Logical pixels; monitor DPI is never serialized.
+#ifdef _WIN32
   std::vector<View *> views;
+#endif
   tresult PLUGIN_API getState(IBStream *stream) override {
     if (!stream) return kInvalidArgument;
     std::array<uint8_t, 16> bytes{'X','S','U','I',1,0,0,0};
@@ -235,7 +241,9 @@ public:
     double width; std::memcpy(&width, &value, 8);
     if (!std::isfinite(width) || width < 400 || width > 1250) return kResultFalse;
     editorWidth = width;
+#ifdef _WIN32
     for (auto view : views) view->requestSize();
+#endif
     return kResultOk;
   }
   tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) override {
@@ -278,7 +286,12 @@ public:
     return kResultOk;
   }
   IPlugView *PLUGIN_API createView(FIDString name) override {
+#ifdef _WIN32
     return name && std::strcmp(name, ViewType::kEditor) == 0 ? new View(this) : nullptr;
+#else
+    (void)name;
+    return nullptr; // Initial native DSP validation; no custom view yet.
+#endif
   }
   tresult PLUGIN_API setComponentState(IBStream *s) override {
     xs::State v;
@@ -363,6 +376,7 @@ public:
   DEFINE_INTERFACES DEF_INTERFACE(IMidiMapping) END_DEFINE_INTERFACES(EditControllerEx1)
       REFCOUNT_METHODS(EditControllerEx1)
 };
+#ifdef _WIN32
 View::View(Controller *c) : controller(c) {
   controller->addRef();
   controller->views.push_back(this);
@@ -405,6 +419,7 @@ tresult View::onSize(ViewRect *r) {
   editor.resize(r->getWidth(), r->getHeight());
   return CPluginView::onSize(r);
 }
+#endif
 } // namespace
 BEGIN_FACTORY_DEF("Phaos", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(ProcessorID), PClassInfo::kManyInstances, kVstAudioEffectClass,

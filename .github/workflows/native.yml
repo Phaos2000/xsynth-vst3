@@ -1,0 +1,105 @@
+name: Native build validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: windows-x64, runner: windows-2025, arch: x64}
+          - {id: windows-x86, runner: windows-2025, arch: Win32}
+          - {id: linux-x64, runner: ubuntu-22.04, arch: x86_64}
+          - {id: linux-x86, runner: ubuntu-22.04, arch: i686}
+          - {id: macos-intel, runner: macos-15-intel, arch: x86_64}
+          - {id: macos-silicon, runner: macos-15, arch: arm64}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned VST3 SDK
+        shell: bash
+        run: |
+          git clone https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk
+          git -C external/vst3sdk checkout "$(tr -d '\r\n' < SDK_REVISION.txt)"
+          git -C external/vst3sdk submodule update --init --recursive
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-multilib g++-multilib
+      - name: Configure Windows
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A ${{ matrix.arch }}
+      - name: Configure Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          flags=()
+          if [[ "${{ matrix.arch }}" == "i686" ]]; then
+            flags=(-DCMAKE_CXX_FLAGS=-m32 -DCMAKE_C_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32 -DCMAKE_SHARED_LINKER_FLAGS=-m32 -DCMAKE_MODULE_LINKER_FLAGS=-m32)
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
+      - name: Configure macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Build
+        run: cmake --build build --config Release --parallel 2
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Verify and stage Linux plugin
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bundle="$(find build/VST3 -type d -name Xsynth.vst3 -print -quit)"
+          test -n "$bundle"
+          binary="$(find "$bundle" -type f -name '*.so' -print -quit)"
+          file "$binary"
+          if [[ "${{ matrix.arch }}" == "i686" ]]; then
+            file "$binary" | grep 'ELF 32-bit'
+            mkdir -p "$bundle/Contents/i386-linux"
+            if [[ "$(dirname "$binary")" != "$bundle/Contents/i386-linux" ]]; then
+              mv "$binary" "$bundle/Contents/i386-linux/"
+            fi
+          else
+            file "$binary" | grep 'ELF 64-bit'
+          fi
+          mkdir -p stage
+          cp -a "$bundle" stage/
+          cp COPYING AUTHOR CREDITS.md VST3-SDK-LICENSE.txt stage/
+          tar czf xsynth-${{ matrix.id }}.tar.gz -C stage .
+      - name: Verify and stage macOS plugin
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bundle="$(find build/VST3 -type d -name Xsynth.vst3 -print -quit)"
+          test -n "$bundle"
+          lipo -verify_arch ${{ matrix.arch }} "$bundle/Contents/MacOS/Xsynth"
+          mkdir -p stage
+          ditto "$bundle" stage/Xsynth.vst3
+          cp COPYING AUTHOR CREDITS.md VST3-SDK-LICENSE.txt stage/
+          ditto -c -k --keepParent stage xsynth-${{ matrix.id }}.zip
+      - name: Stage Windows plugin
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem build/VST3 -Filter Xsynth.vst3 -Recurse -Directory | Select-Object -First 1
+          if (!$bundle) { throw 'VST3 bundle missing' }
+          New-Item stage -ItemType Directory | Out-Null
+          Copy-Item $bundle.FullName stage -Recurse
+          Copy-Item COPYING,AUTHOR,CREDITS.md,VST3-SDK-LICENSE.txt stage
+          Compress-Archive stage/* xsynth-${{ matrix.id }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xsynth-${{ matrix.id }}
+          path: xsynth-${{ matrix.id }}.*
+          if-no-files-found: error
+          retention-days: 14
