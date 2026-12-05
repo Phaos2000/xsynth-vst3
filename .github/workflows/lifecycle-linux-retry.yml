@@ -1,0 +1,84 @@
+name: Retry Linux VST3 lifecycle pilot
+on:
+  push:
+    branches: [native-release]
+    paths: ['.github/workflows/lifecycle-linux-retry.yml']
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {id: linux-x64, runner: ubuntu-22.04, format: vst, asset: xsynth-linux-x64.tar.gz}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.0.2.1-native-preview.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify published package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release results
+          gh release download "$TAG" --pattern '${{ matrix.asset }}' --pattern SHA256SUMS.txt --dir release
+          python3 - <<'PY'
+          import hashlib, pathlib
+          asset='${{ matrix.asset }}'
+          expected=dict((line.split()[1],line.split()[0]) for line in pathlib.Path('release/SHA256SUMS.txt').read_text().splitlines())
+          assert hashlib.sha256(pathlib.Path('release',asset).read_bytes()).hexdigest()==expected[asset]
+          print(asset, 'SHA256 verified')
+          PY
+      - name: VST3 lifecycle regression
+        if: matrix.format == 'vst'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          git clone https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk
+          git -C external/vst3sdk checkout "$(tr -d '\r\n' < SDK_REVISION.txt)"
+          git -C external/vst3sdk submodule update --init --recursive
+          cp tests/NativeLifecycle.cpp tests/VstCpuBenchmark.cpp
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel 2 --target xsynth_vst_cpu
+          mkdir release/extracted
+          tar -xzf 'release/${{ matrix.asset }}' -C release/extracted
+          bundle="$(find release/extracted -type d -name Xsynth.vst3 -print -quit)"
+          exe="$(find build -type f -name xsynth_vst_cpu -print -quit)"
+          test -n "$bundle" && test -n "$exe"
+          "$exe" "$bundle" 2>&1 | tee results/lifecycle.txt
+      - name: AU lifecycle regression
+        if: matrix.format == 'au'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ditto -x -k 'release/${{ matrix.asset }}' release/extracted
+          src="$(find release/extracted -type d -name Xsynth.component -print -quit)"
+          test -n "$src"
+          dest="$HOME/Library/Audio/Plug-Ins/Components/Xsynth.component"
+          mkdir -p "$(dirname "$dest")"
+          ditto "$src" "$dest"
+          codesign --verify --deep --strict --verbose=2 "$dest"
+          touch "$(dirname "$dest")"
+          rm -f "$HOME/Library/Caches/AudioUnitCache/com.apple.audiounits.cache" "$HOME/Library/Caches/AudioUnitCache/com.apple.audiounits.sandboxed.cache"
+          killall -9 AudioComponentRegistrar || true
+          for attempt in {1..12}; do
+            auval -a > results/au-components.txt 2>&1 || true
+            if grep -E 'aumu[[:space:]]+Xsyn[[:space:]]+Phos' results/au-components.txt; then break; fi
+            sleep 5
+          done
+          clang++ -std=c++17 -O2 -arch arm64 tests/AuLifecycle.cpp -framework AudioToolbox -framework CoreFoundation -o au-lifecycle
+          ./au-lifecycle 2>&1 | tee results/lifecycle.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lifecycle-${{ matrix.id }}
+          path: results/
+          if-no-files-found: warn
