@@ -52,18 +52,21 @@ jobs:
         shell: bash
         run: |
           cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSMTG_BUILD_UNIVERSAL_BINARY=OFF
-      - name: Build and test
+      - name: Build and test Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:_CL_ = '/MP1'
+          cmake --build build --config Release --parallel 2 -- /p:CL_MPCount=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Build and test Unix
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           prefix=()
           if [[ "${{ matrix.arch }}" == "i686" ]]; then prefix=(linux32); fi
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            export _CL_=/MP1
-            export MSYS2_ARG_CONV_EXCL="*"
-            cmake --build build --config Release --parallel 2 -- /p:CL_MPCount=1
-          else
-            "${prefix[@]}" cmake --build build --config Release --parallel 2 --target Xsynth xsynth_tests xsynth_legacy_tests
-          fi
+          "${prefix[@]}" cmake --build build --config Release --parallel 2 --target Xsynth xsynth_tests xsynth_legacy_tests
           "${prefix[@]}" ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Verify and stage Linux plugin
         if: runner.os == 'Linux'
