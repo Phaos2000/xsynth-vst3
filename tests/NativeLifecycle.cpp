@@ -43,7 +43,7 @@ struct Harness {
  AudioBusBuffers bus{};std::vector<float> f0,f1;std::vector<double> d0,d1;
  float* fp[2]{};double* dp[2]{};int block,channels;double rate;bool doubles;
  long long calls=0;std::vector<double> last;
- Harness(const VST3::Hosting::PluginFactory& factory,const VST3::UID& id,HostApplication& host,double sr,int bs,int ch,bool use64):block(bs),channels(ch),rate(sr),doubles(use64),last(bs){
+ template<class Factory,class UID> Harness(Factory& factory,const UID& id,HostApplication& host,double sr,int bs,int ch,bool use64):block(bs),channels(ch),rate(sr),doubles(use64),last(bs){
   component=factory.createInstance<IComponent>(id);require(bool(component),"create");
   require(component->initialize(&host)==kResultOk,"initialize");
   IAudioProcessor* raw=nullptr;
