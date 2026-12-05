@@ -14,8 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: windows-x64, runner: windows-2025, arch: x64}
-          - {id: windows-x86, runner: windows-2025, arch: Win32}
+          - {id: windows-x64, runner: windows-2025-vs2026, arch: x64}
+          - {id: windows-x86, runner: windows-2025-vs2026, arch: Win32}
           - {id: linux-x64, runner: ubuntu-22.04, arch: x86_64}
           - {id: linux-x86, runner: ubuntu-22.04, arch: i686}
           - {id: macos-intel, runner: macos-15-intel, arch: x86_64}
@@ -36,7 +36,7 @@ jobs:
           sudo apt-get install -y ninja-build gcc-multilib g++-multilib
       - name: Configure Windows
         if: runner.os == 'Windows'
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A ${{ matrix.arch }}
+        run: cmake -S . -B build -G "Visual Studio 18 2026" -A ${{ matrix.arch }}
       - name: Configure Linux
         if: runner.os == 'Linux'
         shell: bash
